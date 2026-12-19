@@ -1,0 +1,106 @@
+# Opens a PR for each new willswire/unifi-ddns release. Nothing merges on its
+# own: merging the PR is what deploys (deploy.yml). This file and
+# .github/scripts/ exist only in this fork, so they never conflict on a sync.
+name: Upstream sync
+
+on:
+  schedule:
+    - cron: "17 13 * * *"
+  workflow_dispatch:
+    inputs:
+      keepalive_days:
+        description: Push an empty commit to main if it has had none for this many days
+        default: "45"
+
+permissions: {}
+
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
+
+jobs:
+  decide:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: read
+    outputs:
+      action: ${{ steps.decide.outputs.action }}
+      tag: ${{ steps.decide.outputs.tag }}
+      prev_tag: ${{ steps.decide.outputs.prev_tag }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - id: decide
+        run: bash .github/scripts/upstream-sync.sh
+        env:
+          GH_TOKEN: ${{ secrets.SYNC_TOKEN || github.token }}
+
+  # Runs the unreviewed upstream code, so it gets no write token and no secrets.
+  test:
+    needs: decide
+    if: needs.decide.outputs.action == 'open-pr'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      result: ${{ steps.result.outputs.result }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: willswire/unifi-ddns
+          ref: ${{ needs.decide.outputs.tag }}
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: lts/*
+      - id: vitest
+        continue-on-error: true
+        run: npm ci && npx vitest run
+      - id: result
+        env:
+          OUTCOME: ${{ steps.vitest.outcome }}
+        run: |
+          if [[ "$OUTCOME" == success ]]; then echo result=passed; else echo result=failed; fi >>"$GITHUB_OUTPUT"
+
+  open-pr:
+    needs: [decide, test]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ secrets.SYNC_TOKEN || github.token }}
+          TAG: ${{ needs.decide.outputs.tag }}
+          PREV: ${{ needs.decide.outputs.prev_tag }}
+          RESULT: ${{ needs.test.outputs.result }}
+        run: |
+          source .github/scripts/upstream-sync.sh
+          gh pr create -R "$GITHUB_REPOSITORY" --base main --head "upstream/$TAG" \
+            --title "Upstream release $TAG" --body "$(pr_body "$TAG" "$PREV" "${RESULT:-failed}")"
+
+  # GitHub disables scheduled workflows in a public repo after 60 days without
+  # activity. A push made with GITHUB_TOKEN starts no workflow, so this does
+  # not redeploy.
+  keepalive:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+      - env:
+          KEEPALIVE_DAYS: ${{ inputs.keepalive_days || '45' }}
+        run: |
+          age_days=$(( ($(date +%s) - $(git log -1 --format=%ct)) / 86400 ))
+          echo "last commit on main: ${age_days} days ago (threshold ${KEEPALIVE_DAYS})"
+          if (( age_days >= KEEPALIVE_DAYS )); then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit --allow-empty -m "chore: keep scheduled upstream sync alive"
+            git push
+          fi
