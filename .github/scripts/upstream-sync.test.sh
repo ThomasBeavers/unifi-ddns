@@ -52,10 +52,16 @@ case "$*" in
 *compare/sha8...main*) echo "${V8_STATUS:-ahead}" ;;
 *"pr list"*) echo none ;;
 *matching-refs*) ;;
+*actions/workflows/release-please.yml*)
+	if [[ "$RP_STATE" == 404 ]]; then echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi
+	if [[ "$RP_STATE" == 500 ]]; then echo "gh: Server Error (HTTP 500)" >&2; exit 1; fi
+	echo "$RP_STATE" ;;
+*"workflow disable release-please.yml"*) echo called >"$STUB_DIR/disable-called" ;;
 *) echo "stub: unexpected gh $*" >&2; exit 9 ;;
 esac
 STUB
 chmod +x "$stub/gh"
+export STUB_DIR="$stub"
 export GITHUB_REPOSITORY=owner/fork
 
 assert_eq prev_tag_found v8 "$(PATH="$stub:$PATH" prev_synced_tag)"
@@ -67,6 +73,19 @@ rc=0; GH_FAIL='releases?per_page' DRY_RUN=1 PATH="$stub:$PATH" bash "$here/upstr
 assert_eq main_fails_when_prev_tag_lookup_fails 1 "$rc"
 rc=0; out="$(DRY_RUN=1 PATH="$stub:$PATH" bash "$here/upstream-sync.sh" 2>&1)" || rc=$?
 assert_contains main_dry_run_emits_prev_tag "prev_tag=v8" "$out"
+
+# ensure_workflow_disabled: release-please must stay off in this fork.
+rp() { # <state> -> "<rc> <stdout> <disable called?>"
+	rm -f "$stub/disable-called"
+	local out rc=0
+	out="$(RP_STATE="$1" PATH="$stub:$PATH" ensure_workflow_disabled release-please.yml 2>/dev/null)" || rc=$?
+	echo "$rc $out $([[ -e "$stub/disable-called" ]] && echo called || echo not-called)"
+}
+assert_eq rp_active_gets_disabled "0 disabled called" "$(rp active)"
+assert_eq rp_already_disabled_left_alone "0 already-disabled not-called" "$(rp disabled_manually)"
+assert_eq rp_absent_is_fine "0 absent not-called" "$(rp 404)"
+assert_eq rp_api_error_fails "1  not-called" "$(rp 500)"
+assert_eq rp_unknown_state_fails "1  not-called" "$(rp weird)"
 
 if ((failures)); then echo "$failures failed"; exit 1; fi
 echo "all passed"

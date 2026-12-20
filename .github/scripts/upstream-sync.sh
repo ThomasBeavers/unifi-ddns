@@ -73,6 +73,26 @@ prev_synced_tag() {
 	echo none
 }
 
+# ensure_workflow_disabled <workflow file>
+# Turns a workflow off in this repo if it is on. Prints disabled,
+# already-disabled or absent (upstream deleted it); any other API error fails.
+# Used for upstream's release-please.yml, which must never run in this fork.
+# Its on/off state is a repo setting, not a file, so a fork edit cannot hold it.
+ensure_workflow_disabled() {
+	local wf="$1" state err
+	err="$(mktemp)"
+	if ! state="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$wf" --jq .state 2>"$err")"; then
+		if grep -q 'HTTP 404' "$err"; then rm -f "$err"; echo absent; return 0; fi
+		cat "$err" >&2; rm -f "$err"; return 1
+	fi
+	rm -f "$err"
+	case "$state" in
+	active) gh workflow disable "$wf" -R "$GITHUB_REPOSITORY" >&2 || return 1; echo disabled ;;
+	disabled_*) echo already-disabled ;;
+	*) echo "unknown state for $wf: $state" >&2; return 1 ;;
+	esac
+}
+
 main() {
 	: "${GITHUB_REPOSITORY:?GITHUB_REPOSITORY must be set}"
 	local tag sha status prior action

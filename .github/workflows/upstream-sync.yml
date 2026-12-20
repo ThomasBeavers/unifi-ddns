@@ -91,7 +91,25 @@ jobs:
         run: |
           source .github/scripts/upstream-sync.sh
           gh pr create -R "$GITHUB_REPOSITORY" --base main --head "upstream/$TAG" \
-            --title "Upstream release $TAG" --body "$(pr_body "$TAG" "$PREV" "${RESULT:-failed}")"
+            --title "Upstream release $TAG" --body "$(pr_body "$TAG" "$PREV" "$RESULT")"
+
+  # Upstream's release-please would open release PRs in this fork. Its on/off
+  # state is a repo setting, so this turns it off again whenever it is on
+  # (a recreated fork, or someone re-enabling it).
+  release-please-off:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          source .github/scripts/upstream-sync.sh
+          result="$(ensure_workflow_disabled release-please.yml)"
+          echo "release-please.yml: $result"
 
   # GitHub disables scheduled workflows in a public repo after 60 days without
   # activity. A push made with GITHUB_TOKEN starts no workflow, so this does
