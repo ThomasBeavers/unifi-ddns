@@ -38,5 +38,35 @@ assert_contains body_reports_pass "Tests: passed" "$body"
 assert_contains body_compare_link "https://github.com/willswire/unifi-ddns/compare/v3.3.1...v3.4.0" "$body"
 assert_contains body_deploy_warning "Merging this PR deploys it to Cloudflare." "$body"
 
+# Stub gh for the API paths. GH_FAIL names a substring of the call that fails.
+stub="$(mktemp -d)"; trap 'rm -rf "$stub"' EXIT
+cat >"$stub/gh" <<'STUB'
+#!/usr/bin/env bash
+if [[ -n "${GH_FAIL:-}" && "$*" == *"$GH_FAIL"* ]]; then echo "HTTP 403: rate limited" >&2; exit 1; fi
+case "$*" in
+*releases/latest*) echo v9 ;;
+*"releases?per_page"*) printf 'v9\nv8\n' ;;
+*commits/v9*) echo sha9 ;;
+*commits/v8*) echo sha8 ;;
+*compare/sha9...main*) echo behind ;;
+*compare/sha8...main*) echo "${V8_STATUS:-ahead}" ;;
+*"pr list"*) echo none ;;
+*matching-refs*) ;;
+*) echo "stub: unexpected gh $*" >&2; exit 9 ;;
+esac
+STUB
+chmod +x "$stub/gh"
+export GITHUB_REPOSITORY=owner/fork
+
+assert_eq prev_tag_found v8 "$(PATH="$stub:$PATH" prev_synced_tag)"
+rc=0; out="$(GH_FAIL='releases?per_page' PATH="$stub:$PATH" prev_synced_tag 2>/dev/null)" || rc=$?
+assert_eq prev_tag_release_list_error_fails "1 []" "$rc [$out]"
+rc=0; out="$(V8_STATUS=weird PATH="$stub:$PATH" prev_synced_tag 2>/dev/null)" || rc=$?
+assert_eq prev_tag_unknown_compare_fails "1 []" "$rc [$out]"
+rc=0; GH_FAIL='releases?per_page' DRY_RUN=1 PATH="$stub:$PATH" bash "$here/upstream-sync.sh" >/dev/null 2>&1 || rc=$?
+assert_eq main_fails_when_prev_tag_lookup_fails 1 "$rc"
+rc=0; out="$(DRY_RUN=1 PATH="$stub:$PATH" bash "$here/upstream-sync.sh" 2>&1)" || rc=$?
+assert_contains main_dry_run_emits_prev_tag "prev_tag=v8" "$out"
+
 if ((failures)); then echo "$failures failed"; exit 1; fi
 echo "all passed"

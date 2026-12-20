@@ -8,6 +8,7 @@
 # Outputs: action=<decision>; on open-pr also tag=, sha=, prev_tag=.
 # This file is ours, not upstream's, so it never conflicts with a sync.
 set -euo pipefail
+shopt -s inherit_errexit
 
 UPSTREAM="${UPSTREAM:-willswire/unifi-ddns}"
 
@@ -55,11 +56,19 @@ emit() { # key value
 }
 
 # Newest upstream release whose commit main already contains, or none.
+# Every API call is checked explicitly: a failure inside $(...) or a for-list
+# does not trip errexit, and would otherwise read as "none".
 prev_synced_tag() {
-	local t s
-	for t in $(gh api "repos/$UPSTREAM/releases?per_page=20" --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name'); do
-		s="$(gh api "repos/$UPSTREAM/commits/$t" --jq .sha)"
-		case "$(compare_status "$s")" in ahead | identical) echo "$t"; return 0 ;; esac
+	local tags t s st
+	tags="$(gh api "repos/$UPSTREAM/releases?per_page=20" --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name')" || return 1
+	for t in $tags; do
+		s="$(gh api "repos/$UPSTREAM/commits/$t" --jq .sha)" || return 1
+		st="$(compare_status "$s")" || return 1
+		case "$st" in
+		ahead | identical) echo "$t"; return 0 ;;
+		behind | diverged) ;;
+		*) echo "unknown compare status for $t: $st" >&2; return 1 ;;
+		esac
 	done
 	echo none
 }
@@ -78,8 +87,9 @@ main() {
 
 	emit tag "$tag"
 	emit sha "$sha"
-	emit prev_tag "$(prev_synced_tag)"
-	local existing
+	local prev existing
+	prev="$(prev_synced_tag)"
+	emit prev_tag "$prev"
 	existing="$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/heads/upstream/$tag" --jq ".[] | select(.ref == \"refs/heads/upstream/$tag\") | .object.sha")"
 	if [[ -n "$existing" ]]; then
 		# Left by a run that created the branch but failed to open the PR.

@@ -19,8 +19,13 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # SYNC_TOKEN (a PAT) is needed only to create upstream/<tag>: GITHUB_TOKEN may
+  # not create a ref whose commits change .github/workflows/. It lives in the
+  # upstream-sync environment, which only main may use, so a workflow file
+  # arriving from upstream on another branch cannot read it.
   decide:
     runs-on: ubuntu-latest
+    environment: upstream-sync
     permissions:
       contents: write
       pull-requests: read
@@ -74,8 +79,12 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      # GITHUB_TOKEN, not the PAT: a PR it opens starts no pull_request
+      # workflows, so upstream's workflow files on the branch never run with
+      # this fork's secrets before review. It also makes the PR authored by
+      # github-actions[bot], so GitHub notifies the owner by email.
       - env:
-          GH_TOKEN: ${{ secrets.SYNC_TOKEN || github.token }}
+          GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.decide.outputs.tag }}
           PREV: ${{ needs.decide.outputs.prev_tag }}
           RESULT: ${{ needs.test.outputs.result }}
